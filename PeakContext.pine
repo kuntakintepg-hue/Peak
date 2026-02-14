@@ -1,0 +1,626 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0
+// https://mozilla.org/MPL/2.0/
+// © Peak Trading Context Indicator
+
+//@version=6
+indicator("Peak Context — Elliott · Wyckoff · Burke · Gann · Fibonacci",
+     overlay=true,
+     max_lines_count=500,
+     max_labels_count=500,
+     max_boxes_count=200)
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── MASTER TOGGLE INPUTS ───────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════════
+
+grpMaster      = "═══ Module Toggles ═══"
+showElliott    = input.bool(true,  "Show Elliott Wave Context",       group=grpMaster)
+showWyckoff    = input.bool(true,  "Show Wyckoff Context",            group=grpMaster)
+showBurke      = input.bool(true,  "Show Stacey Burke Context",       group=grpMaster)
+showGann       = input.bool(true,  "Show Gann Context",               group=grpMaster)
+showFib        = input.bool(true,  "Show Fibonacci Context",          group=grpMaster)
+showDashboard  = input.bool(true,  "Show Context Dashboard",          group=grpMaster)
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── COLOR THEME ────────────────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════════
+
+grpColors       = "═══ Color Theme ═══"
+colBull         = input.color(color.new(#089981, 0),  "Bullish Color",          group=grpColors)
+colBear         = input.color(color.new(#F23645, 0),  "Bearish Color",          group=grpColors)
+colNeutral      = input.color(color.new(#787B86, 0),  "Neutral Color",          group=grpColors)
+colFib          = input.color(color.new(#FF9800, 20), "Fibonacci Level Color",  group=grpColors)
+colGann         = input.color(color.new(#9C27B0, 30), "Gann Level Color",       group=grpColors)
+colOutsideDay   = input.color(color.new(#FFEB3B, 0),  "Outside Day Highlight",  group=grpColors)
+colFirstOfMonth = input.color(color.new(#2196F3, 0),  "First of Month Color",   group=grpColors)
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── SECTION 1: STACEY BURKE CONTEXT ────────────────────────────────────────
+//     Outside Days, First of Month Candle, Key Candle Patterns
+// ══════════════════════════════════════════════════════════════════════════════
+
+grpBurke             = "═══ Stacey Burke Settings ═══"
+burkeHighlightBG     = input.bool(true,  "Highlight Outside Day Background",   group=grpBurke)
+burkeShowLabels      = input.bool(true,  "Show Burke Labels on Chart",         group=grpBurke)
+burkeFirstOfMonth    = input.bool(true,  "Highlight First Trading Day of Month", group=grpBurke)
+burkeInsideDays      = input.bool(true,  "Detect Inside Days",                 group=grpBurke)
+burkeNarrowRange     = input.bool(true,  "Detect Narrow Range (NR7)",          group=grpBurke)
+
+// --- Outside Day Detection ---
+// An outside day: current high > previous high AND current low < previous low
+isOutsideDay = high > high[1] and low < low[1]
+
+// --- Inside Day Detection ---
+// An inside day: current high < previous high AND current low > previous low
+isInsideDay = high < high[1] and low > low[1]
+
+// --- First Trading Day of Month ---
+isNewMonth    = month != month[1]
+isFirstOfMonth = isNewMonth
+
+// --- NR7 (Narrow Range 7) ---
+// Current bar has the narrowest range of the last 7 bars
+currentRange = high - low
+isNR7 = true
+for i = 1 to 6
+    if currentRange > (high[i] - low[i])
+        isNR7 := false
+        break
+
+// --- Outside Day Bullish / Bearish Context ---
+outsideDayBull = isOutsideDay and close > open
+outsideDayBear = isOutsideDay and close <= open
+
+// --- Burke Bar Coloring / Background ---
+bgcolor(showBurke and burkeHighlightBG and isOutsideDay ? color.new(colOutsideDay, 85) : na, title="Outside Day BG")
+bgcolor(showBurke and burkeFirstOfMonth and isFirstOfMonth ? color.new(colFirstOfMonth, 88) : na, title="First of Month BG")
+bgcolor(showBurke and burkeInsideDays and isInsideDay ? color.new(colNeutral, 90) : na, title="Inside Day BG")
+
+// --- Burke Labels ---
+if showBurke and burkeShowLabels and isOutsideDay
+    lbl_text = outsideDayBull ? "OD+" : "OD-"
+    lbl_col  = outsideDayBull ? colBull : colBear
+    label.new(bar_index, high, lbl_text, style=label.style_label_down, color=color.new(lbl_col, 20), textcolor=color.white, size=size.small)
+
+if showBurke and burkeShowLabels and isFirstOfMonth
+    label.new(bar_index, low, "1st", style=label.style_label_up, color=color.new(colFirstOfMonth, 20), textcolor=color.white, size=size.small)
+
+if showBurke and burkeShowLabels and burkeNarrowRange and isNR7 and not isOutsideDay
+    label.new(bar_index, low, "NR7", style=label.style_label_up, color=color.new(colNeutral, 30), textcolor=color.white, size=size.tiny)
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── SECTION 2: ELLIOTT WAVE CONTEXT ────────────────────────────────────────
+//     Swing detection, wave degree labeling, impulse/corrective context
+// ══════════════════════════════════════════════════════════════════════════════
+
+grpElliott        = "═══ Elliott Wave Settings ═══"
+ewSwingLen        = input.int(8,     "Swing Detection Length",   minval=3, maxval=50,  group=grpElliott)
+ewShowSwings      = input.bool(true, "Show Swing Points",                              group=grpElliott)
+ewShowWaveLabels  = input.bool(true, "Show Wave Count Labels",                         group=grpElliott)
+
+// --- Pivot-based Swing Detection ---
+swingHigh = ta.pivothigh(high, ewSwingLen, ewSwingLen)
+swingLow  = ta.pivotlow(low, ewSwingLen, ewSwingLen)
+
+// Track swing history for wave counting
+var float[] swingPrices   = array.new_float(0)
+var int[]   swingDirs     = array.new_int(0)     // 1 = high, -1 = low
+var int[]   swingBars     = array.new_int(0)
+var int     waveCount     = 0
+var int     lastSwingDir  = 0
+var string  ewContext     = "Analyzing..."
+var bool    ewImpulsive   = false
+
+// --- Record Swing Highs ---
+if not na(swingHigh) and showElliott
+    if lastSwingDir != 1
+        array.push(swingPrices, swingHigh)
+        array.push(swingDirs, 1)
+        array.push(swingBars, bar_index - ewSwingLen)
+        lastSwingDir := 1
+        waveCount += 1
+    else if array.size(swingPrices) > 0 and swingHigh > array.get(swingPrices, array.size(swingPrices) - 1)
+        array.set(swingPrices, array.size(swingPrices) - 1, swingHigh)
+        array.set(swingBars, array.size(swingBars) - 1, bar_index - ewSwingLen)
+
+// --- Record Swing Lows ---
+if not na(swingLow) and showElliott
+    if lastSwingDir != -1
+        array.push(swingPrices, swingLow)
+        array.push(swingDirs, -1)
+        array.push(swingBars, bar_index - ewSwingLen)
+        lastSwingDir := -1
+        waveCount += 1
+    else if array.size(swingPrices) > 0 and swingLow < array.get(swingPrices, array.size(swingPrices) - 1)
+        array.set(swingPrices, array.size(swingPrices) - 1, swingLow)
+        array.set(swingBars, array.size(swingBars) - 1, bar_index - ewSwingLen)
+
+// --- Elliott Wave Context Assessment ---
+// Look at last 10 swings to determine impulse vs corrective structure
+if array.size(swingPrices) >= 10 and showElliott
+    sz = array.size(swingPrices)
+    // Check for impulse: higher highs and higher lows (bull) or lower lows and lower highs (bear)
+    bullSwings = 0
+    bearSwings = 0
+    for i = math.max(0, sz - 10) to sz - 2
+        curr = array.get(swingPrices, i)
+        next = array.get(swingPrices, i + 1)
+        if next > curr
+            bullSwings += 1
+        else
+            bearSwings += 1
+
+    if bullSwings >= 6
+        ewContext   := "Impulse Up (Wave 3/5 zone)"
+        ewImpulsive := true
+    else if bearSwings >= 6
+        ewContext   := "Impulse Down (Wave 3/5 zone)"
+        ewImpulsive := true
+    else if bullSwings >= 4 and bearSwings >= 3
+        ewContext   := "Corrective (ABC pattern)"
+        ewImpulsive := false
+    else
+        ewContext   := "Transitional"
+        ewImpulsive := false
+else if array.size(swingPrices) >= 4 and showElliott
+    sz = array.size(swingPrices)
+    p1 = array.get(swingPrices, sz - 4)
+    p2 = array.get(swingPrices, sz - 3)
+    p3 = array.get(swingPrices, sz - 2)
+    p4 = array.get(swingPrices, sz - 1)
+    if p2 > p1 and p4 > p3 and p4 > p2
+        ewContext   := "Impulse Up (early)"
+        ewImpulsive := true
+    else if p2 < p1 and p4 < p3 and p4 < p2
+        ewContext   := "Impulse Down (early)"
+        ewImpulsive := true
+    else
+        ewContext   := "Corrective / Sideways"
+        ewImpulsive := false
+
+// --- Plot Swing Points ---
+plotshape(showElliott and ewShowSwings and not na(swingHigh) ? swingHigh : na,
+     title="Swing High", style=shape.triangledown, location=location.abovebar,
+     color=colBear, size=size.tiny, offset=-ewSwingLen)
+
+plotshape(showElliott and ewShowSwings and not na(swingLow) ? swingLow : na,
+     title="Swing Low", style=shape.triangleup, location=location.belowbar,
+     color=colBull, size=size.tiny, offset=-ewSwingLen)
+
+// --- Wave Count Labels (simplified 1-5 / A-B-C cycle) ---
+var int displayWaveNum = 0
+if showElliott and ewShowWaveLabels and (not na(swingHigh) or not na(swingLow))
+    displayWaveNum := (waveCount % 8)  // 8-swing cycle: 5 impulse + 3 corrective
+    waveLabel = switch displayWaveNum
+        0 => "1"
+        1 => "2"
+        2 => "3"
+        3 => "4"
+        4 => "5"
+        5 => "A"
+        6 => "B"
+        7 => "C"
+        => ""
+
+    if not na(swingHigh)
+        label.new(bar_index - ewSwingLen, swingHigh, waveLabel,
+             style=label.style_label_down, color=color.new(#E040FB, 20),
+             textcolor=color.white, size=size.tiny)
+    if not na(swingLow)
+        label.new(bar_index - ewSwingLen, swingLow, waveLabel,
+             style=label.style_label_up, color=color.new(#E040FB, 20),
+             textcolor=color.white, size=size.tiny)
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── SECTION 3: WYCKOFF CONTEXT ─────────────────────────────────────────────
+//     Accumulation / Distribution / Markup / Markdown phases
+//     Volume + price spread analysis
+// ══════════════════════════════════════════════════════════════════════════════
+
+grpWyckoff       = "═══ Wyckoff Settings ═══"
+wyckLen          = input.int(50,    "Wyckoff Lookback Period",    minval=20, maxval=200, group=grpWyckoff)
+wyckVolLen       = input.int(20,    "Volume MA Length",           minval=5,  maxval=100, group=grpWyckoff)
+wyckShowBG       = input.bool(true, "Show Wyckoff Phase Background",                    group=grpWyckoff)
+wyckShowLabels   = input.bool(true, "Show Wyckoff Event Labels",                        group=grpWyckoff)
+
+// --- Core Wyckoff Calculations ---
+volMA        = ta.sma(volume, wyckVolLen)
+priceRange   = high - low
+avgRange     = ta.sma(priceRange, wyckLen)
+pricePos     = (close - ta.lowest(low, wyckLen)) / (ta.highest(high, wyckLen) - ta.lowest(low, wyckLen))
+volRatio     = volume / volMA
+
+// --- Price Trend Context ---
+sma20        = ta.sma(close, 20)
+sma50        = ta.sma(close, 50)
+trendUp      = sma20 > sma50
+trendDown    = sma20 < sma50
+
+// --- Range Detection (for accumulation/distribution) ---
+highestHigh  = ta.highest(high, wyckLen)
+lowestLow    = ta.lowest(low, wyckLen)
+rangeSize    = highestHigh - lowestLow
+rangePct     = rangeSize / close * 100
+
+// ATR for range comparison
+atr20        = ta.atr(20)
+isContracting = rangePct < ta.sma(rangePct, wyckLen) * 0.8
+
+// --- Wyckoff Phase Detection ---
+var string wyckPhase = "Analyzing..."
+
+// Accumulation: price near lows, range-bound, volume patterns
+isAccumulation = pricePos < 0.35 and isContracting and not trendDown
+// Distribution: price near highs, range-bound, volume patterns
+isDistribution = pricePos > 0.65 and isContracting and not trendUp
+// Markup: trending up with expanding range
+isMarkup       = trendUp and not isContracting and pricePos > 0.5
+// Markdown: trending down with expanding range
+isMarkdown     = trendDown and not isContracting and pricePos < 0.5
+
+if showWyckoff
+    if isAccumulation
+        wyckPhase := "Accumulation"
+    else if isDistribution
+        wyckPhase := "Distribution"
+    else if isMarkup
+        wyckPhase := "Markup"
+    else if isMarkdown
+        wyckPhase := "Markdown"
+    else
+        wyckPhase := "Transition"
+
+// --- Wyckoff Volume Events ---
+// Spring: price breaks below support on low volume then recovers
+isSpring     = low < lowestLow[1] and close > lowestLow[1] and volRatio < 0.8 and pricePos < 0.2
+// Upthrust: price breaks above resistance on low volume then falls back
+isUpthrust   = high > highestHigh[1] and close < highestHigh[1] and volRatio < 0.8 and pricePos > 0.8
+// Selling Climax: high volume, wide range, near lows
+isSellingClimax  = volRatio > 2.0 and priceRange > avgRange * 1.5 and close < open and pricePos < 0.2
+// Buying Climax: high volume, wide range, near highs
+isBuyingClimax   = volRatio > 2.0 and priceRange > avgRange * 1.5 and close > open and pricePos > 0.8
+
+// --- Wyckoff Phase Background ---
+wyckBGCol = isAccumulation ? color.new(colBull, 93) :
+     isDistribution ? color.new(colBear, 93) :
+     isMarkup ? color.new(colBull, 96) :
+     isMarkdown ? color.new(colBear, 96) : na
+
+bgcolor(showWyckoff and wyckShowBG ? wyckBGCol : na, title="Wyckoff Phase BG")
+
+// --- Wyckoff Event Labels ---
+if showWyckoff and wyckShowLabels and isSpring
+    label.new(bar_index, low, "Spring", style=label.style_label_up,
+         color=color.new(colBull, 10), textcolor=color.white, size=size.small)
+
+if showWyckoff and wyckShowLabels and isUpthrust
+    label.new(bar_index, high, "UT", style=label.style_label_down,
+         color=color.new(colBear, 10), textcolor=color.white, size=size.small)
+
+if showWyckoff and wyckShowLabels and isSellingClimax
+    label.new(bar_index, low, "SC", style=label.style_label_up,
+         color=color.new(#FF5722, 10), textcolor=color.white, size=size.small)
+
+if showWyckoff and wyckShowLabels and isBuyingClimax
+    label.new(bar_index, high, "BC", style=label.style_label_down,
+         color=color.new(#FF5722, 10), textcolor=color.white, size=size.small)
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── SECTION 4: W.D. GANN CONTEXT ──────────────────────────────────────────
+//     Gann Fan angles (1x1, 2x1, 1x2), Square of 9 levels,
+//     Time cycle divisions
+// ══════════════════════════════════════════════════════════════════════════════
+
+grpGann         = "═══ Gann Settings ═══"
+gannPivotLen    = input.int(50,     "Gann Pivot Lookback",       minval=10, maxval=200, group=grpGann)
+gannShowLevels  = input.bool(true,  "Show Gann Square of 9 Levels",                    group=grpGann)
+gannShowAngles  = input.bool(true,  "Show Gann 1x1 Angle Line",                        group=grpGann)
+gannTimeCycles  = input.bool(true,  "Show Gann Time Cycle Markers",                    group=grpGann)
+gannCycleLen    = input.int(90,     "Gann Time Cycle (bars)",    minval=10, maxval=500, group=grpGann)
+
+// --- Gann Square of Nine Levels ---
+// Calculate levels based on the square root method from a significant pivot
+pivotLowVal  = ta.lowest(low, gannPivotLen)
+pivotHighVal = ta.highest(high, gannPivotLen)
+
+// Square of Nine: key levels are at 90°, 180°, 270°, 360° rotations
+gannSq9_base = math.sqrt(pivotLowVal)
+gann_90  = math.pow(gannSq9_base + 0.5, 2)
+gann_180 = math.pow(gannSq9_base + 1.0, 2)
+gann_270 = math.pow(gannSq9_base + 1.5, 2)
+gann_360 = math.pow(gannSq9_base + 2.0, 2)
+
+// From high
+gannSq9_baseH = math.sqrt(pivotHighVal)
+gann_90d  = math.pow(gannSq9_baseH - 0.5, 2)
+gann_180d = math.pow(gannSq9_baseH - 1.0, 2)
+gann_270d = math.pow(gannSq9_baseH - 1.5, 2)
+gann_360d = math.pow(gannSq9_baseH - 2.0, 2)
+
+// --- Plot Gann Levels ---
+plot(showGann and gannShowLevels ? gann_90  : na, "Gann 90° Up",   colGann, 1, plot.style_circles)
+plot(showGann and gannShowLevels ? gann_180 : na, "Gann 180° Up",  colGann, 1, plot.style_circles)
+plot(showGann and gannShowLevels ? gann_270 : na, "Gann 270° Up",  colGann, 1, plot.style_circles)
+plot(showGann and gannShowLevels ? gann_360 : na, "Gann 360° Up",  colGann, 1, plot.style_circles)
+plot(showGann and gannShowLevels ? gann_90d : na, "Gann 90° Down", colGann, 1, plot.style_circles)
+plot(showGann and gannShowLevels ? gann_180d: na, "Gann 180° Down",colGann, 1, plot.style_circles)
+
+// --- Gann Time Cycles ---
+isGannCycleBar = bar_index % gannCycleLen == 0
+
+if showGann and gannTimeCycles and isGannCycleBar
+    label.new(bar_index, low, "G" + str.tostring(gannCycleLen),
+         style=label.style_label_up, color=color.new(colGann, 30),
+         textcolor=color.white, size=size.tiny)
+
+// --- Gann Context String ---
+var string gannContext = ""
+gannNearLevel = math.abs(close - gann_90) / close < 0.005 or
+     math.abs(close - gann_180) / close < 0.005 or
+     math.abs(close - gann_270) / close < 0.005 or
+     math.abs(close - gann_360) / close < 0.005 or
+     math.abs(close - gann_90d) / close < 0.005 or
+     math.abs(close - gann_180d) / close < 0.005
+
+if showGann
+    if gannNearLevel
+        gannContext := "At Gann Sq9 Level"
+    else if isGannCycleBar
+        gannContext := "Gann Time Cycle"
+    else
+        gannContext := "Between Levels"
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── SECTION 5: FIBONACCI CONTEXT ───────────────────────────────────────────
+//     Auto Fibonacci retracement from recent swing high/low
+//     Key levels: 0.236, 0.382, 0.5, 0.618, 0.786
+// ══════════════════════════════════════════════════════════════════════════════
+
+grpFib          = "═══ Fibonacci Settings ═══"
+fibLookback     = input.int(100,    "Fib Swing Lookback",        minval=20, maxval=500, group=grpFib)
+fibShowLines    = input.bool(true,  "Show Fibonacci Levels",                             group=grpFib)
+fibShowLabels   = input.bool(true,  "Show Fibonacci Labels",                             group=grpFib)
+fibExtensions   = input.bool(true,  "Show Fibonacci Extensions",                         group=grpFib)
+
+// --- Auto-detect the major swing for Fibonacci ---
+fibHigh = ta.highest(high, fibLookback)
+fibLow  = ta.lowest(low, fibLookback)
+
+// Determine swing direction: if the high came more recently, we retrace down from it
+fibHighBar = ta.highestbars(high, fibLookback)
+fibLowBar  = ta.lowestbars(low, fibLookback)
+// highestbars/lowestbars return negative offsets; closer to 0 = more recent
+fibTrendUp = fibLowBar < fibHighBar  // low happened before high → uptrend
+
+// --- Fibonacci Levels ---
+fibRange = fibHigh - fibLow
+
+fib0236 = fibTrendUp ? fibHigh - fibRange * 0.236 : fibLow + fibRange * 0.236
+fib0382 = fibTrendUp ? fibHigh - fibRange * 0.382 : fibLow + fibRange * 0.382
+fib0500 = fibTrendUp ? fibHigh - fibRange * 0.500 : fibLow + fibRange * 0.500
+fib0618 = fibTrendUp ? fibHigh - fibRange * 0.618 : fibLow + fibRange * 0.618
+fib0786 = fibTrendUp ? fibHigh - fibRange * 0.786 : fibLow + fibRange * 0.786
+
+// Extensions
+fib1272 = fibTrendUp ? fibLow + fibRange * 1.272 : fibHigh - fibRange * 1.272
+fib1618 = fibTrendUp ? fibLow + fibRange * 1.618 : fibHigh - fibRange * 1.618
+
+// --- Plot Fibonacci Levels ---
+plot(showFib and fibShowLines ? fib0236 : na, "Fib 23.6%", colFib, 1, plot.style_linebr)
+plot(showFib and fibShowLines ? fib0382 : na, "Fib 38.2%", colFib, 1, plot.style_linebr)
+plot(showFib and fibShowLines ? fib0500 : na, "Fib 50.0%", color.new(colFib, 10), 2, plot.style_linebr)
+plot(showFib and fibShowLines ? fib0618 : na, "Fib 61.8%", colFib, 2, plot.style_linebr)
+plot(showFib and fibShowLines ? fib0786 : na, "Fib 78.6%", colFib, 1, plot.style_linebr)
+plot(showFib and fibShowLines and fibExtensions ? fib1272 : na, "Fib 127.2%", color.new(colFib, 40), 1, plot.style_linebr)
+plot(showFib and fibShowLines and fibExtensions ? fib1618 : na, "Fib 161.8%", color.new(colFib, 40), 1, plot.style_linebr)
+
+// --- Fibonacci Context ---
+var string fibContext = ""
+fibProximity = 0.003  // 0.3% threshold for "at level"
+
+closestFibName = ""
+closestFibDist = 999999.0
+
+if showFib
+    if math.abs(close - fib0236) / close < fibProximity
+        closestFibName := "23.6%"
+        closestFibDist := math.abs(close - fib0236)
+    if math.abs(close - fib0382) / close < fibProximity and math.abs(close - fib0382) < closestFibDist
+        closestFibName := "38.2%"
+        closestFibDist := math.abs(close - fib0382)
+    if math.abs(close - fib0500) / close < fibProximity and math.abs(close - fib0500) < closestFibDist
+        closestFibName := "50.0%"
+        closestFibDist := math.abs(close - fib0500)
+    if math.abs(close - fib0618) / close < fibProximity and math.abs(close - fib0618) < closestFibDist
+        closestFibName := "61.8%"
+        closestFibDist := math.abs(close - fib0618)
+    if math.abs(close - fib0786) / close < fibProximity and math.abs(close - fib0786) < closestFibDist
+        closestFibName := "78.6%"
+        closestFibDist := math.abs(close - fib0786)
+
+    if closestFibName != ""
+        fibContext := "At Fib " + closestFibName
+    else if close > fib0236 and fibTrendUp
+        fibContext := "Above 23.6% (shallow)"
+    else if close > fib0382 and close <= fib0236 and fibTrendUp
+        fibContext := "23.6-38.2% zone"
+    else if close > fib0618 and close <= fib0382 and fibTrendUp
+        fibContext := "38.2-61.8% (golden zone)"
+    else if close <= fib0618 and fibTrendUp
+        fibContext := "Below 61.8% (deep)"
+    else if not fibTrendUp and close < fib0236
+        fibContext := "Above 23.6% (shallow)"
+    else
+        fibContext := "Between Fib levels"
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── SECTION 6: CONFLUENCE DETECTION ────────────────────────────────────────
+//     Where multiple methods agree = high-context zones
+// ══════════════════════════════════════════════════════════════════════════════
+
+// --- Confluence Scoring ---
+var int confluenceScore = 0
+confluenceScore := 0
+
+// Elliott context: +1 if impulse direction matches price action
+if showElliott and ewImpulsive
+    confluenceScore += 1
+
+// Wyckoff context: +1 if accumulation near lows or distribution near highs
+if showWyckoff and (isAccumulation or isMarkup)
+    confluenceScore += 1
+if showWyckoff and (isDistribution or isMarkdown)
+    confluenceScore += 1
+
+// Burke: +1 if outside day detected (high-context event)
+if showBurke and isOutsideDay
+    confluenceScore += 1
+
+// Gann: +1 if at a Gann level
+if showGann and gannNearLevel
+    confluenceScore += 1
+
+// Fibonacci: +1 if at a key fib level
+if showFib and closestFibName != ""
+    confluenceScore += 1
+
+// --- Confluence Interpretation ---
+var string confluenceText = ""
+if confluenceScore >= 4
+    confluenceText := "STRONG CONFLUENCE"
+else if confluenceScore >= 3
+    confluenceText := "Moderate Confluence"
+else if confluenceScore >= 2
+    confluenceText := "Some Agreement"
+else
+    confluenceText := "Low Confluence"
+
+// --- Composite Bias ---
+bullPoints = 0
+bearPoints = 0
+
+if showElliott
+    if str.contains(ewContext, "Up")
+        bullPoints += 1
+    if str.contains(ewContext, "Down")
+        bearPoints += 1
+
+if showWyckoff
+    if isAccumulation or isMarkup
+        bullPoints += 1
+    if isDistribution or isMarkdown
+        bearPoints += 1
+
+if showBurke
+    if outsideDayBull
+        bullPoints += 1
+    if outsideDayBear
+        bearPoints += 1
+
+if showFib
+    if fibTrendUp and (close > fib0500)
+        bullPoints += 1
+    if fibTrendUp and (close < fib0618)
+        bearPoints += 1
+    if not fibTrendUp and (close < fib0500)
+        bearPoints += 1
+    if not fibTrendUp and (close > fib0618)
+        bullPoints += 1
+
+compositeBias = bullPoints > bearPoints ? "Bullish Context" : bearPoints > bullPoints ? "Bearish Context" : "Neutral / Mixed"
+biasColor     = bullPoints > bearPoints ? colBull : bearPoints > bullPoints ? colBear : colNeutral
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── SECTION 7: CONTEXT DASHBOARD ───────────────────────────────────────────
+//     On-chart table summarizing all five methods
+// ══════════════════════════════════════════════════════════════════════════════
+
+grpDash          = "═══ Dashboard Settings ═══"
+dashPosition     = input.string("Top Right", "Dashboard Position",
+     options=["Top Right", "Top Left", "Bottom Right", "Bottom Left", "Top Center", "Bottom Center"],
+     group=grpDash)
+dashSize         = input.string("Normal", "Dashboard Text Size",
+     options=["Small", "Normal", "Large"], group=grpDash)
+
+// --- Position Mapping ---
+tablePos = switch dashPosition
+    "Top Right"      => position.top_right
+    "Top Left"       => position.top_left
+    "Bottom Right"   => position.bottom_right
+    "Bottom Left"    => position.bottom_left
+    "Top Center"     => position.top_center
+    "Bottom Center"  => position.bottom_center
+    => position.top_right
+
+textSize = switch dashSize
+    "Small"  => size.small
+    "Normal" => size.normal
+    "Large"  => size.large
+    => size.normal
+
+// --- Build Dashboard ---
+var table dashboard = na
+
+if showDashboard and barstate.islast
+    dashboard := table.new(tablePos, 2, 9,
+         bgcolor=color.new(#1E222D, 5),
+         border_color=color.new(#363A45, 0),
+         border_width=1,
+         frame_color=color.new(#363A45, 0),
+         frame_width=2)
+
+    // Header
+    table.cell(dashboard, 0, 0, "PEAK CONTEXT", text_color=color.white, text_size=textSize, bgcolor=color.new(#363A45, 0))
+    table.cell(dashboard, 1, 0, "STATUS", text_color=color.white, text_size=textSize, bgcolor=color.new(#363A45, 0))
+    table.merge_cells(dashboard, 0, 0, 1, 0)
+
+    // Elliott Wave Row
+    ewColor = str.contains(ewContext, "Up") ? colBull : str.contains(ewContext, "Down") ? colBear : colNeutral
+    table.cell(dashboard, 0, 1, "Elliott Wave", text_color=color.new(color.white, 20), text_size=textSize, text_halign=text.align_left)
+    table.cell(dashboard, 1, 1, showElliott ? ewContext : "OFF", text_color=showElliott ? ewColor : colNeutral, text_size=textSize, text_halign=text.align_right)
+
+    // Wyckoff Row
+    wyckColor = (isAccumulation or isMarkup) ? colBull : (isDistribution or isMarkdown) ? colBear : colNeutral
+    table.cell(dashboard, 0, 2, "Wyckoff Phase", text_color=color.new(color.white, 20), text_size=textSize, text_halign=text.align_left)
+    table.cell(dashboard, 1, 2, showWyckoff ? wyckPhase : "OFF", text_color=showWyckoff ? wyckColor : colNeutral, text_size=textSize, text_halign=text.align_right)
+
+    // Burke Row
+    burkeText = isOutsideDay ? (outsideDayBull ? "Outside Day (Bull)" : "Outside Day (Bear)") : isInsideDay ? "Inside Day" : isNR7 ? "NR7 (Coiling)" : isFirstOfMonth ? "1st of Month" : "Normal"
+    burkeColor = isOutsideDay ? (outsideDayBull ? colBull : colBear) : isInsideDay ? colNeutral : isNR7 ? colNeutral : isFirstOfMonth ? colFirstOfMonth : colNeutral
+    table.cell(dashboard, 0, 3, "Stacey Burke", text_color=color.new(color.white, 20), text_size=textSize, text_halign=text.align_left)
+    table.cell(dashboard, 1, 3, showBurke ? burkeText : "OFF", text_color=showBurke ? burkeColor : colNeutral, text_size=textSize, text_halign=text.align_right)
+
+    // Gann Row
+    gannColor = gannNearLevel ? colGann : colNeutral
+    table.cell(dashboard, 0, 4, "Gann", text_color=color.new(color.white, 20), text_size=textSize, text_halign=text.align_left)
+    table.cell(dashboard, 1, 4, showGann ? gannContext : "OFF", text_color=showGann ? gannColor : colNeutral, text_size=textSize, text_halign=text.align_right)
+
+    // Fibonacci Row
+    fibColor = closestFibName != "" ? colFib : colNeutral
+    table.cell(dashboard, 0, 5, "Fibonacci", text_color=color.new(color.white, 20), text_size=textSize, text_halign=text.align_left)
+    table.cell(dashboard, 1, 5, showFib ? fibContext : "OFF", text_color=showFib ? fibColor : colNeutral, text_size=textSize, text_halign=text.align_right)
+
+    // Separator
+    table.cell(dashboard, 0, 6, "", bgcolor=color.new(#363A45, 0))
+    table.cell(dashboard, 1, 6, "", bgcolor=color.new(#363A45, 0))
+
+    // Confluence Row
+    confColor = confluenceScore >= 4 ? color.new(#FFEB3B, 0) : confluenceScore >= 3 ? colFib : confluenceScore >= 2 ? colNeutral : color.new(colNeutral, 40)
+    table.cell(dashboard, 0, 7, "Confluence", text_color=color.new(color.white, 20), text_size=textSize, text_halign=text.align_left)
+    table.cell(dashboard, 1, 7, confluenceText + " (" + str.tostring(confluenceScore) + "/5)", text_color=confColor, text_size=textSize, text_halign=text.align_right)
+
+    // Composite Bias Row
+    table.cell(dashboard, 0, 8, "Composite Bias", text_color=color.white, text_size=textSize, bgcolor=color.new(biasColor, 70), text_halign=text.align_left)
+    table.cell(dashboard, 1, 8, compositeBias, text_color=color.white, text_size=textSize, bgcolor=color.new(biasColor, 70), text_halign=text.align_right)
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── SECTION 8: ALERTS ──────────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════════
+
+alertcondition(isOutsideDay,    title="Outside Day Detected",       message="Peak Context: Outside Day detected on {{ticker}}")
+alertcondition(isFirstOfMonth,  title="First of Month Candle",      message="Peak Context: First trading day of month on {{ticker}}")
+alertcondition(isSpring,        title="Wyckoff Spring",             message="Peak Context: Potential Wyckoff Spring on {{ticker}}")
+alertcondition(isUpthrust,      title="Wyckoff Upthrust",           message="Peak Context: Potential Wyckoff Upthrust on {{ticker}}")
+alertcondition(isNR7,           title="NR7 Narrow Range",           message="Peak Context: NR7 Narrow Range day on {{ticker}} — expansion likely")
+alertcondition(confluenceScore >= 4, title="Strong Confluence",     message="Peak Context: Strong multi-method confluence on {{ticker}} ({{confluenceScore}}/5)")
+alertcondition(gannNearLevel,   title="At Gann Level",              message="Peak Context: Price at Gann Square of 9 level on {{ticker}}")
